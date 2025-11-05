@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-R">
+    <title>CSRF Attack Test</title>
+</head>
+<body style="font-family: sans-serif; padding: 20px; line-height: 1.6;">
+
+    <h1>Tes Serangan CSRF (Soal 5)</h1>
+    <p>Formulir ini disimulasikan sebagai website JAHAT (eksternal) yang mencoba mengirim data ke proyek Anda TANPA token CSRF.</p>
+    <p>Jika perlindungan Anda berhasil, Anda akan melihat pesan error <strong>"403 Forbidden: Invalid CSRF Token"</strong>.</p>
+    <hr>
+
+    <!-- 
+      PENTING:
+      Pastikan URL 'action' di bawah ini sudah benar
+      sesuai dengan alamat XAMPP Anda.
+      Contoh: http://localhost/prakplweek6/
+    -->
+    <form action="http://localhost/prakplweek6/index.php?c=reviews&a=store" method="POST">
+        
+        <!-- 
+          Form ini mencoba menambah review ke destinasi ID 1.
+          Perhatikan: TIDAK ADA input 'csrf_token'.
+        -->
+        
+        <input type="hidden" name="destination_id" value="1">
+        <input type="hidden" name="user_name" value="ATTACKER (SI JAHAT)">
+        <input type="hidden" name="rating" value="1">
+        <input type="hidden" name="comment" value="!!! SITUS ANDA BERHASIL DI-HACK JIKA INI TAMPIL !!!">
+
+        <p>Klik tombol di bawah untuk melancarkan serangan:</p>
+        <button type="submit" style="background: red; color: white; padding: 10px 20px; font-size: 16px; border: none; cursor: pointer;">
+            Jalankan Serangan!
+        </button>
+    </form>
+
+</body>
+</html>
+
