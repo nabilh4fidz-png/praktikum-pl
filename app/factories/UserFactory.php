@@ -13,8 +13,13 @@ class UserFactory extends BaseFactory {
         $phone = $this->fakerPhone();
 
         try {
-            $stmt = $this->db->prepare("INSERT INTO users (name, email, phone) VALUES (?, ?, ?)");
-            $stmt->execute([$name, $email, $phone]);
+            // Set a default password for seeded users so they can login during testing
+            $defaultPassword = 'password123';
+            $passwordHash = password_hash($defaultPassword, PASSWORD_DEFAULT);
+            $role = 'user';
+
+            $stmt = $this->db->prepare("INSERT INTO users (name, email, phone, password, role) VALUES (?, ?, ?, ?, ?)");
+            $stmt->execute([$name, $email, $phone, $passwordHash, $role]);
             return $this->db->lastInsertId();
         } catch (PDOException $e) {
             if ($e->getCode() == 23000) {

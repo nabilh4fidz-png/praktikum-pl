@@ -55,8 +55,10 @@ class DestinationsController extends Controller {
         }
         // --- AKHIR VALIDASI SORTING ---
 
-        // 4. Hitung total data (SESUAI HASIL FILTER, sorting tidak mempengaruhi total)
-        $total_items = $this->destinationModel->getTotalCount($search, $filter_category);
+    // 4. Hitung total data (SESUAI HASIL FILTER, sorting tidak mempengaruhi total)
+    // Hanya tampilkan destinasi yang terverifikasi untuk publik; admin/manager boleh melihat semua
+    $only_verified = !(Auth::hasRole('admin') || Auth::hasRole('manager'));
+    $total_items = $this->destinationModel->getTotalCount($search, $filter_category, $only_verified);
         
         // 5. Hitung total halaman
         $total_pages = ceil($total_items / $limit);
@@ -68,7 +70,8 @@ class DestinationsController extends Controller {
             $search, 
             $filter_category, 
             $sort_column,  // Kirim kolom yang sudah divalidasi
-            $sort_order    // Kirim order yang sudah divalidasi
+            $sort_order,    // Kirim order yang sudah divalidasi
+            $only_verified
         );
         
         // 7. Ambil data kategori (untuk dropdown filter)
@@ -143,13 +146,28 @@ class DestinationsController extends Controller {
      * Menampilkan form untuk menambah data baru
      */
     public function create() {
+        // Proteksi: hanya Admin atau Manager yang boleh mengakses form tambah
+        Auth::middleware();
+        if (!Auth::hasRole('admin') && !Auth::hasRole('manager')) {
+            header('HTTP/1.1 403 Forbidden');
+            die('403 Forbidden: Anda tidak punya hak untuk menambah destinasi.');
+        }
+
+        // Jika admin mengakses, kirim daftar manager agar admin bisa assign manager ke destinasi
+        $managers = [];
+        if (Auth::hasRole('admin')) {
+            $userModel = $this->model('User');
+            if ($userModel) $managers = $userModel->getManagers();
+        }
+
         $data = [
             'categories' => $this->categoryModel->getAll(),
             'districts' => $this->districtModel->getAll(),
             'facilities' => $this->facilityModel->getAll(),
             'destination' => null, 
             'form_action' => 'index.php?c=destinations&a=store',
-            'page_title' => 'Tambah Destinasi Baru'
+            'page_title' => 'Tambah Destinasi Baru',
+            'managers' => $managers
         ];
         $this->view('destinations/form', $data);
     }
@@ -163,6 +181,13 @@ class DestinationsController extends Controller {
             
             // 1. Verifikasi Token CSRF
             Csrf::verifyOrFail($_POST['csrf_token'] ?? '');
+
+            // Proteksi: hanya Admin atau Manager
+            Auth::middleware();
+            if (!Auth::hasRole('admin') && !Auth::hasRole('manager')) {
+                header('HTTP/1.1 403 Forbidden');
+                die('403 Forbidden: Anda tidak punya hak untuk menambah destinasi.');
+            }
 
             // 2. Validasi data
             $validator = Validator::make($_POST);
@@ -180,8 +205,16 @@ class DestinationsController extends Controller {
             }
 
             // 4. Jika lolos validasi, simpan data
+            // Jika yang menambahkan adalah Manager, tandai sebagai pending / butuh verifikasi
+            if (Auth::hasRole('manager')) {
+                $_POST['manager_user_id'] = Auth::id();
+                // gunakan kolom is_verified jika ada di DB
+                $_POST['is_verified'] = 0; // 0 = pending
+                $_SESSION['flash_message'] = 'Destinasi dikirimkan untuk diverifikasi oleh Admin.';
+            } else {
+                $_SESSION['flash_message'] = 'Destinasi berhasil ditambahkan!';
+            }
             $this->destinationModel->create($_POST);
-            $_SESSION['flash_message'] = 'Destinasi berhasil ditambahkan!';
             header('Location: index.php?c=destinations&a=index');
             exit;
         }
@@ -191,11 +224,26 @@ class DestinationsController extends Controller {
      * Menampilkan form untuk mengedit data
      */
     public function edit($id) {
+        Auth::middleware();
         $destinationData = $this->destinationModel->getById($id);
 
         if (!$destinationData) {
             echo "404 Not Found";
             return;
+        }
+
+        // Jika user adalah manager, pastikan hanya bisa edit destinasi miliknya
+        if (Auth::hasRole('manager')) {
+            if (!isset($destinationData['manager_user_id']) || $destinationData['manager_user_id'] != Auth::id()) {
+                header('HTTP/1.1 403 Forbidden');
+                die('403 Forbidden: Anda hanya bisa mengedit destinasi milik Anda sendiri.');
+            }
+        }
+
+        $managers = [];
+        if (Auth::hasRole('admin')) {
+            $userModel = $this->model('User');
+            if ($userModel) $managers = $userModel->getManagers();
         }
 
         $data = [
@@ -204,7 +252,8 @@ class DestinationsController extends Controller {
             'facilities' => $this->facilityModel->getAll(),
             'destination' => $destinationData, 
             'form_action' => 'index.php?c=destinations&a=update&id=' . $id,
-            'page_title' => 'Edit Destinasi'
+            'page_title' => 'Edit Destinasi',
+            'managers' => $managers
         ];
         $this->view('destinations/form', $data);
     }
@@ -234,7 +283,21 @@ class DestinationsController extends Controller {
                 exit;
             }
             
-            // 4. Jika lolos validasi, update data
+            // Proteksi: hanya admin atau owner manager yang boleh update
+            Auth::middleware();
+            $existing = $this->destinationModel->getById($id);
+            if (!$existing) {
+                echo "404 Not Found"; return;
+            }
+            if (Auth::hasRole('manager')) {
+                if (!isset($existing['manager_user_id']) || $existing['manager_user_id'] != Auth::id()) {
+                    header('HTTP/1.1 403 Forbidden');
+                    die('403 Forbidden: Anda hanya bisa mengubah destinasi milik Anda sendiri.');
+                }
+                // Jika manager mengupdate, tandai kembali sebagai pending verifikasi
+                $_POST['is_verified'] = 0;
+            }
+
             $this->destinationModel->update($id, $_POST);
             $_SESSION['flash_message'] = 'Destinasi berhasil diperbarui!';
             header('Location: index.php?c=destinations&a=index');
@@ -248,6 +311,18 @@ class DestinationsController extends Controller {
      * Soft Delete (Pindah ke Recycle Bin)
      */
     public function delete($id) {
+        Auth::middleware();
+        $existing = $this->destinationModel->getById($id);
+        if (!$existing) { header('Location: index.php?c=destinations&a=index'); exit; }
+
+        // Admin boleh menghapus apa saja; manager hanya yang miliknya
+        if (Auth::hasRole('manager')) {
+            if (!isset($existing['manager_user_id']) || $existing['manager_user_id'] != Auth::id()) {
+                header('HTTP/1.1 403 Forbidden');
+                die('403 Forbidden: Anda hanya bisa menghapus destinasi milik Anda sendiri.');
+            }
+        }
+
         if ($id) {
             $this->destinationModel->softDelete($id);
             $_SESSION['flash_message'] = 'Destinasi berhasil dipindahkan ke Recycle Bin!';
@@ -287,6 +362,24 @@ class DestinationsController extends Controller {
             $_SESSION['flash_message'] = 'Destinasi berhasil dihapus secara permanen!';
         }
         header('Location: index.php?c=destinations&a=recycleBin');
+        exit;
+    }
+
+    /**
+     * Approve a destination (set is_verified = 1). Admin only.
+     */
+    public function approve($id) {
+        Auth::middleware();
+        if (!Auth::hasRole('admin')) {
+            header('HTTP/1.1 403 Forbidden');
+            die('403 Forbidden: Hanya Admin yang bisa meng-approve destinasi.');
+        }
+
+        if ($id) {
+            $this->destinationModel->setVerified($id, 1);
+            $_SESSION['flash_message'] = 'Destinasi telah disetujui dan aktif untuk publik.';
+        }
+        header('Location: index.php?c=destinations&a=index');
         exit;
     }
     

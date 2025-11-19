@@ -68,6 +68,22 @@ unset($_SESSION['old_input']);
         </select>
     </div>
 
+    <?php // Jika controller mengirim daftar $managers (hanya untuk admin), tampilkan dropdown assign manager ?>
+    <?php if (!empty($managers)): ?>
+        <div class="form-group">
+            <label for="manager_user_id">Manager (assign)</label>
+            <select id="manager_user_id" name="manager_user_id">
+                <option value="">-- Tidak ada --</option>
+                <?php foreach ($managers as $m): ?>
+                    <option value="<?php echo $m['id']; ?>" <?php echo (isset($old['manager_user_id']) && $old['manager_user_id'] == $m['id']) || (isset($destination['manager_user_id']) && $destination['manager_user_id'] == $m['id']) ? 'selected' : ''; ?>>
+                        <?php echo htmlspecialchars($m['name'] . ' <' . $m['email'] . '>'); ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
+            <small>Hanya Admin yang bisa assign atau mengganti manager destinasi.</small>
+        </div>
+    <?php endif; ?>
+
     <div class="form-group">
         <label>Fasilitas</label>
         <div class="checkbox-group">

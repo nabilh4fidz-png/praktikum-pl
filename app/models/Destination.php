@@ -4,17 +4,46 @@ require_once __DIR__ . '/../core/Model.php';
 
 class Destination extends Model {
     protected $table = 'destinations';
+    // Cache of columns for the table to avoid repeated DESCRIBE queries
+    private $columnsCache = null;
+
+    /**
+     * Check whether the table has a specific column.
+     * Caches the column list on first call.
+     */
+    private function hasColumn($name) {
+        if ($this->columnsCache === null) {
+            try {
+                $stmt = $this->db->prepare("SHOW COLUMNS FROM {$this->table}");
+                $stmt->execute();
+                $cols = $stmt->fetchAll(PDO::FETCH_COLUMN);
+                $map = [];
+                foreach ($cols as $c) { $map[$c] = true; }
+                $this->columnsCache = $map;
+            } catch (Exception $e) {
+                // If query fails, assume no columns
+                $this->columnsCache = [];
+            }
+        }
+        return isset($this->columnsCache[$name]);
+    }
 
     /**
      * Mengambil data dengan Pagination, Search, Filter, dan Sorting
      */
-    public function getAll($page = 1, $limit = 5, $search = null, $filter_category = null, $sort_column = 'd.created_at', $sort_order = 'DESC') {
+    public function getAll($page = 1, $limit = 5, $search = null, $filter_category = null, $sort_column = 'd.created_at', $sort_order = 'DESC', $only_verified = true) {
         $offset = ($page - 1) * $limit;
         
-        $sql_clauses = "FROM {$this->table} d
-                        JOIN categories c ON d.category_id = c.id
-                        JOIN districts dt ON d.district_id = dt.id
-                        WHERE d.deleted_at IS NULL";
+        // Base FROM / JOIN clauses. If manager_user_id column exists, LEFT JOIN users to get manager info
+    $sql_clauses = "FROM {$this->table} d
+            JOIN categories c ON d.category_id = c.id
+            JOIN districts dt ON d.district_id = dt.id";
+
+        if ($this->hasColumn('manager_user_id')) {
+            $sql_clauses .= " LEFT JOIN users u ON d.manager_user_id = u.id";
+        }
+
+        $sql_clauses .= " WHERE d.deleted_at IS NULL";
         
         $params = [];
         
@@ -28,6 +57,10 @@ class Destination extends Model {
             $params[] = $filter_category;
         }
 
+        if ($only_verified && $this->hasColumn('is_verified')) {
+            $sql_clauses .= " AND (d.is_verified = 1 OR d.is_verified IS NULL)";
+        }
+
         // Pemetaan alias ke nama kolom SQL asli
         $column_map = [
             'name' => 'd.name',
@@ -39,9 +72,15 @@ class Destination extends Model {
         
         $safe_sort_column = $column_map[$sort_column] ?? 'd.created_at';
         
-        $sql = "SELECT d.*, c.name as category_name, dt.name as district_name " 
-               . $sql_clauses 
-               . " ORDER BY $safe_sort_column $sort_order LIMIT ? OFFSET ?";
+        $select_extra = "";
+        if ($this->hasColumn('manager_user_id')) {
+            $select_extra = ", u.name as manager_name, u.email as manager_email";
+        }
+
+     // ensure there's a space between select extras and FROM clause
+     $sql = "SELECT d.*, c.name as category_name, dt.name as district_name" . $select_extra . ' ' .
+         $sql_clauses 
+         . " ORDER BY $safe_sort_column $sort_order LIMIT ? OFFSET ?";
         
         $params[] = (int) $limit;
         $params[] = (int) $offset;
@@ -59,7 +98,7 @@ class Destination extends Model {
     /**
      * Menghitung total data dengan Search dan Filter
      */
-    public function getTotalCount($search = null, $filter_category = null) {
+    public function getTotalCount($search = null, $filter_category = null, $only_verified = true) {
         $sql = "SELECT COUNT(d.id) as total FROM {$this->table} d WHERE d.deleted_at IS NULL";
         $params = [];
         if (!empty($search)) {
@@ -69,6 +108,9 @@ class Destination extends Model {
         if (!empty($filter_category)) {
             $sql .= " AND d.category_id = ?";
             $params[] = $filter_category;
+        }
+        if ($only_verified && $this->hasColumn('is_verified')) {
+            $sql .= " AND (d.is_verified = 1 OR d.is_verified IS NULL)";
         }
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
@@ -86,26 +128,55 @@ class Destination extends Model {
         ");
         $stmt->execute([$id]);
         $destination = $stmt->fetch();
+            // Build SQL with optional manager join if column exists
+            $select_extra = '';
+            $join_extra = '';
+            if ($this->hasColumn('manager_user_id')) {
+                $select_extra = ', u.name as manager_name, u.email as manager_email, d.manager_user_id';
+                $join_extra = ' LEFT JOIN users u ON d.manager_user_id = u.id';
+            }
 
-        if ($destination) {
-            $stmt_fac = $this->db->prepare("SELECT facility_id FROM destination_facilities WHERE destination_id = ?");
-            $stmt_fac->execute([$id]);
-            $facilities = $stmt_fac->fetchAll(PDO::FETCH_COLUMN);
-            $destination['facilities'] = $facilities;
-        }
-        
-        return $destination;
+            $sql = "SELECT d.*, c.name as category_name, dt.name as district_name" . $select_extra . "
+                FROM {$this->table} d
+                JOIN categories c ON d.category_id = c.id
+                JOIN districts dt ON d.district_id = dt.id" . $join_extra . "
+                WHERE d.id = ?";
+
+            $stmt = $this->db->prepare($sql);
+            $stmt->execute([$id]);
+            $destination = $stmt->fetch();
+
+            if ($destination) {
+                $stmt_fac = $this->db->prepare("SELECT facility_id FROM destination_facilities WHERE destination_id = ?");
+                $stmt_fac->execute([$id]);
+                $facilities = $stmt_fac->fetchAll(PDO::FETCH_COLUMN);
+                $destination['facilities'] = $facilities;
+            }
+
+            return $destination;
     }
 
     public function create($data) {
         try {
             $this->db->beginTransaction();
-            $sql = "INSERT INTO {$this->table} (name, address, description, category_id, district_id) 
-                    VALUES (?, ?, ?, ?, ?)";
+            // Build insert dynamically to support optional manager_user_id and is_verified
+            $columns = ['name','address','description','category_id','district_id'];
+            $values = [ $data['name'], $data['address'], $data['description'], $data['category_id'], $data['district_id'] ];
+
+            if (!empty($data['manager_user_id']) && $this->hasColumn('manager_user_id')) {
+                $columns[] = 'manager_user_id';
+                $values[] = $data['manager_user_id'];
+            }
+            if (array_key_exists('is_verified', $data) && $this->hasColumn('is_verified')) {
+                $columns[] = 'is_verified';
+                $values[] = $data['is_verified'];
+            }
+
+            $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+            $colList = implode(', ', $columns);
+            $sql = "INSERT INTO {$this->table} ($colList) VALUES ($placeholders)";
             $stmt = $this->db->prepare($sql);
-            $stmt->execute([
-                $data['name'], $data['address'], $data['description'], $data['category_id'], $data['district_id']
-            ]);
+            $stmt->execute($values);
             $destination_id = $this->db->lastInsertId();
             if (!empty($data['facilities'])) {
                 $sql_fac = "INSERT INTO destination_facilities (destination_id, facility_id) VALUES (?, ?)";
@@ -126,13 +197,25 @@ class Destination extends Model {
     public function update($id, $data) {
         try {
             $this->db->beginTransaction();
-            $sql = "UPDATE {$this->table} 
-                    SET name = ?, address = ?, description = ?, category_id = ?, district_id = ? 
-                    WHERE id = ?";
+            // Build update dynamically to include optional fields
+            $setParts = [
+                'name = ?', 'address = ?', 'description = ?', 'category_id = ?', 'district_id = ?'
+            ];
+            $values = [ $data['name'], $data['address'], $data['description'], $data['category_id'], $data['district_id'] ];
+
+            if (array_key_exists('manager_user_id', $data) && $this->hasColumn('manager_user_id')) {
+                $setParts[] = 'manager_user_id = ?';
+                $values[] = $data['manager_user_id'];
+            }
+            if (array_key_exists('is_verified', $data) && $this->hasColumn('is_verified')) {
+                $setParts[] = 'is_verified = ?';
+                $values[] = $data['is_verified'];
+            }
+
+            $sql = "UPDATE {$this->table} SET " . implode(', ', $setParts) . " WHERE id = ?";
+            $values[] = $id;
             $stmt = $this->db->prepare($sql);
-            $stmt->execute([
-                $data['name'], $data['address'], $data['description'], $data['category_id'], $data['district_id'], $id
-            ]);
+            $stmt->execute($values);
             $stmt_del = $this->db->prepare("DELETE FROM destination_facilities WHERE destination_id = ?");
             $stmt_del->execute([$id]);
             if (!empty($data['facilities'])) {
@@ -168,12 +251,7 @@ class Destination extends Model {
             ORDER BY d.deleted_at DESC
         ");
         return $stmt->fetchAll();
-    }
-
-    public function restore($id) {
-        $sql = "UPDATE {$this->table} SET deleted_at = NULL WHERE id = ?";
-        $stmt = $this->db->prepare($sql);
-        return $stmt->execute([$id]);
+        
     }
 
     public function forceDelete($id) {
@@ -218,5 +296,15 @@ class Destination extends Model {
         $stmt = $this->db->prepare($sql);
         $stmt->execute($ids);
         return $stmt->rowCount();
+    }
+
+    /**
+     * Set is_verified flag for a destination (if column exists)
+     */
+    public function setVerified($id, $value = 1) {
+        if (!$this->hasColumn('is_verified')) return false;
+        $sql = "UPDATE {$this->table} SET is_verified = ? WHERE id = ?";
+        $stmt = $this->db->prepare($sql);
+        return $stmt->execute([$value, $id]);
     }
 }

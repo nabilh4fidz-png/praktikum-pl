@@ -5,23 +5,34 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// --- INI PERBAIKANNYA ---
-// Kita WAJIB memuat file class Csrf.php di sini
-// agar dikenal oleh semua controller dan view.
+// 1. Load CSRF Class
 require_once __DIR__ . '/app/core/Csrf.php';
-// --- AKHIR PERBAIKAN ---
+// 1.b Load Database config so $pdo is available globally
+require_once __DIR__ . '/app/config/database.php';
+// 2. BARU: Load dan Handle Auth
+require_once __DIR__ . '/app/core/Auth.php';
+Auth::handle(); // Ambil data user dari session
 
 
-$controllerName = 'destinations';
-$actionName = 'index';
+// --- BARU: Logic Routing & Proteksi ---
+$controllerName = $_GET['c'] ?? 'destinations'; // Default 'destinations'
+$actionName = $_GET['a'] ?? 'index';
 
-if (isset($_GET['c'])) {
-    $controllerName = strtolower($_GET['c']);
+// Pengecualian: Halaman Auth (login/authenticate) boleh diakses publik
+$publicRoutes = [
+    'auth' => ['login', 'authenticate']
+];
+
+if (!isset($publicRoutes[$controllerName]) || !in_array($actionName, $publicRoutes[$controllerName])) {
+    // Jika rute BUKAN publik, cek apakah sudah login
+    if (!Auth::check()) {
+        // Jika belum login, PAKSA ke halaman login
+        header('Location: index.php?c=auth&a=login');
+        exit;
+    }
 }
+// --- AKHIR PERUBAHAN ROUTING ---
 
-if (isset($_GET['a'])) {
-    $actionName = strtolower($_GET['a']);
-}
 
 $controllerFile = __DIR__ . '/app/controllers/' . ucfirst($controllerName) . 'Controller.php';
 
@@ -49,4 +60,3 @@ if (file_exists($controllerFile)) {
 } else {
     echo "Error: Controller file '$controllerFile' not found.";
 }
-

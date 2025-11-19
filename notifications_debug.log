@@ -1,0 +1,10 @@
+[2025-11-11 14:20:21] Destination found id=3, manager_user_id=56
+[2025-11-11 14:20:21] Notification create returned: '2'
+[2025-11-11 14:31:55] Destination found id=3, manager_user_id=56
+[2025-11-11 14:31:55] Notification create returned: '3'
+[2025-11-11 14:38:22] Destination found id=3, manager_user_id=56
+[2025-11-11 14:38:22] Notification create returned: '4'
+[2025-11-11 14:49:06] Destination found id=2, manager_user_id=52
+[2025-11-11 14:49:06] Notification create returned: '5'
+[2025-11-11 15:29:44] Destination found id=24, manager_user_id=61
+[2025-11-11 15:29:44] Notification create returned: '6'
